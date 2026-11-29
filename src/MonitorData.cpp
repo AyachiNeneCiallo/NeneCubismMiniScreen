@@ -274,10 +274,30 @@ void PerformanceMonitor::PollPdhGpu(MonitorData& out)
 
     const PDH_FMT_COUNTERVALUE_ITEM_W* items =
         reinterpret_cast<const PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
-    double max3d = 0.0;
-    double maxCuda = 0.0;
-    int count3d = 0;
-    int countCuda = 0;
+
+    // Task Manager 口径的「GPU 总占用」：
+    //   \GPU Engine 的每个实例 = 某个进程在某类引擎上的占用，
+    //   先按引擎类型把各进程的值加起来（得到该引擎的总利用率），
+    //   再取最忙的那个引擎作为整卡占用。
+    // 旧实现取的是「3D 引擎里最忙的那个进程」，所以永远偏低。
+    struct EngineBucket
+    {
+        const wchar_t* key;
+        double sum;
+        int count;
+    };
+    EngineBucket buckets[] = {
+        { L"engtype_3D", 0.0, 0 },
+        { L"engtype_Cuda", 0.0, 0 },
+        { L"engtype_Compute", 0.0, 0 },
+        { L"engtype_Copy", 0.0, 0 },
+        { L"engtype_VideoDecode", 0.0, 0 },
+        { L"engtype_VideoEncode", 0.0, 0 },
+        { L"engtype_Graphics", 0.0, 0 },
+        { L"engtype_Other", 0.0, 0 },
+    };
+    const int bucketCount = static_cast<int>(sizeof(buckets) / sizeof(buckets[0]));
+
     for (DWORD i = 0; i < itemCount; ++i)
     {
         if (items[i].szName == nullptr || items[i].FmtValue.CStatus != 0)
@@ -286,34 +306,59 @@ void PerformanceMonitor::PollPdhGpu(MonitorData& out)
         }
         const wchar_t* name = items[i].szName;
         const double value = items[i].FmtValue.doubleValue;
-        if (wcsstr(name, L"engtype_3D") != nullptr)
+        if (!(value > 0.0))
         {
-            ++count3d;
-            if (value > max3d)
-            {
-                max3d = value;
-            }
+            continue;
         }
-        else if (wcsstr(name, L"engtype_Cuda") != nullptr ||
-                 wcsstr(name, L"engtype_Compute") != nullptr)
+        for (int b = 0; b < bucketCount; ++b)
         {
-            ++countCuda;
-            if (value > maxCuda)
+            if (wcsstr(name, buckets[b].key) != nullptr)
             {
-                maxCuda = value;
+                buckets[b].sum += value;
+                ++buckets[b].count;
+                break;
             }
         }
     }
 
-    if (count3d > 0)
+    double busiest = 0.0;
+    const wchar_t* busiestName = L"-";
+    for (int b = 0; b < bucketCount; ++b)
     {
-        out.gpu3dPercent = std::max(0.0, std::min(100.0, max3d));
+        if (buckets[b].count > 0 && buckets[b].sum > busiest)
+        {
+            busiest = buckets[b].sum;
+            busiestName = buckets[b].key;
+        }
+    }
+
+    if (buckets[0].count > 0 || busiest > 0.0)
+    {
+        // gpu3dPercent 现在承载「整卡总占用」（面板显示为 GPU 总占用）
+        out.gpu3dPercent = std::max(0.0, std::min(100.0, busiest));
         out.gpu3dValid = true;
     }
-    if (countCuda > 0)
+
+    const double cudaSum = buckets[1].sum + buckets[2].sum;
+    if (itemCount > 0)
     {
-        out.gpuCudaPercent = std::max(0.0, std::min(100.0, maxCuda));
+        // PDH 正常返回时，即使当前没有任何 CUDA 实例也显示 0%，不要显示 "--"
+        out.gpuCudaPercent = std::max(0.0, std::min(100.0, cudaSum));
         out.gpuCudaValid = true;
+    }
+
+    static const bool logDetail =
+        GetEnvironmentVariableW(L"NENE_GPU_DETAIL", nullptr, 0) > 0;
+    if (logDetail)
+    {
+        LogMsg("[monitor] gpu engines: 3D=%.1f(%d) Cuda=%.1f(%d) Compute=%.1f(%d) "
+               "Copy=%.1f(%d) VidDec=%.1f(%d) VidEnc=%.1f(%d) Graphics=%.1f(%d) "
+               "Other=%.1f(%d) -> total=%.1f (busiest %ls)",
+               buckets[0].sum, buckets[0].count, buckets[1].sum, buckets[1].count,
+               buckets[2].sum, buckets[2].count, buckets[3].sum, buckets[3].count,
+               buckets[4].sum, buckets[4].count, buckets[5].sum, buckets[5].count,
+               buckets[6].sum, buckets[6].count, buckets[7].sum, buckets[7].count,
+               busiest, busiestName);
     }
 }
 

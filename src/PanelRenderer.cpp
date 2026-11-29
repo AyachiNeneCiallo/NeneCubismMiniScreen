@@ -1,4 +1,4 @@
-#include "PanelRenderer.hpp"
+﻿#include "PanelRenderer.hpp"
 #include "MonitorData.hpp"
 #include "Common.hpp"
 
@@ -328,7 +328,7 @@ void PanelRenderer::Update(const MonitorData& data, bool autostartChecked)
 
     FormatPercent(text, 64, data.gpu3dValid, data.gpu3dPercent);
     DrawRow(graphics, labelFont, valueFont, bigValueFont, subFont, pink, trackBrush,
-            leftX, 123.0f, innerWidth, L"GPU 3D", text, true, data.gpu3dPercent, nullptr,
+            leftX, 123.0f, innerWidth, L"GPU 总占用", text, true, data.gpu3dPercent, nullptr,
             false);
 
     FormatPercent(text, 64, data.gpuCudaValid, data.gpuCudaPercent);
@@ -400,3 +400,4 @@ void PanelRenderer::Update(const MonitorData& data, bool autostartChecked)
     graphics.DrawString(L"开机启动", -1, &checkFont,
                         PointF(checkX + 26.0f, checkY), &pink);
 }
+

@@ -9,7 +9,7 @@ Win32 + WGL + 官方 `CubismRenderer_OpenGLES2` 渲染 `綾地寧々`，替代�
 
 ![运行效果](docs/screenshot.png)
 
-*3.5 寸 USB 迷你屏实机截图（640×480）：左侧 CPU / GPU 3D / GPU CUDA / 显存，中间 Live2D 宁宁，右侧 GPU 温度 / 内存 / 网络上下行 / 开机启动。*
+*3.5 寸 USB 迷你屏实机截图（640×480）：左侧 CPU / GPU 总占用 / GPU CUDA / 显存，中间 Live2D 宁宁，右侧 GPU 温度 / 内存 / 网络上下行 / 开机启动。*
 
 ## 构建
 
@@ -112,7 +112,7 @@ cd 'E:\测试\CubismApp\build\bin'
 
 ### 性能面板（默认开启）
 
-- 布局：左 160 px（CPU / GPU 3D / GPU CUDA / 显存），中间 320 px Live2D，右 160 px
+- 布局：左 160 px（CPU / GPU 总占用 / GPU CUDA / 显存），中间 320 px Live2D，右 160 px
   （GPU 温度 / 内存 / 上传 / 下载 / **时间**）；纯白 `#FFFFFF` 背景，粉色 `#FF66FF` 文字。
   字号：标签/小字 20 px 粗体，数值 27 px 粗体，温度 34 px，时钟 28 px 粗体；进度条 24 px 加粗圆角。
   网络速率 ≥10 KB/s 时省略小数（如 `43KB/s`），保证 160 px 面板内不截断。
@@ -122,8 +122,13 @@ cd 'E:\测试\CubismApp\build\bin'
   中间 320×480 仍由官方 Cubism 渲染器以 SSAA 2x 绘制，两者互不干扰。
 - 数据源：
   - CPU：`GetSystemTimes` 差分（全部核心平均）
-  - GPU 3D / GPU CUDA：PDH `\GPU Engine(*)\Utilization Percentage`，枚举全部实例，
-    分别取 `engtype_3D` / `engtype_Cuda` 的最大值；PDH 不可用时退回 NVML 总利用率
+  - **GPU 总占用**：PDH `\GPU Engine(*)\Utilization Percentage`。每个实例是「某进程在某类引擎上的占用」，
+    先按引擎类型（3D / Cuda / Compute / Copy / VideoDecode / VideoEncode / Graphics）
+    **把各进程的值加起来**得到该引擎的总利用率，再取**最忙的那个引擎**作为整卡占用 ——
+    与任务管理器口径一致，也和 `nvidia-smi` 的 `utilization.gpu` 对得上（实测 97% vs 97%）。
+    早期版本取的是「3D 引擎里最忙的那个进程」，所以永远偏低，已修正。
+  - **GPU CUDA**：`engtype_Cuda` + `engtype_Compute` 各进程求和；没有任何 CUDA 实例时显示 0%（不再是 `--`）
+  - PDH 完全不可用时退回 NVML 的 `nvmlDeviceGetUtilizationRates` 总利用率
   - 显存 / GPU 温度：NVML（`nvml.dll` 的 `nvmlInit_v2` / `nvmlDeviceGetMemoryInfo` /
     `nvmlDeviceGetTemperature`）；找不到 NVML 时退回解析 `nvidia-smi` 输出
   - 内存：`GlobalMemoryStatusEx`
@@ -650,7 +655,7 @@ set(SDK_ROOT "E:/测试/CubismSdk/CubismSdkForNative-5-r.5")
 
 #![运行效果](docs/screenshot.png)
 
-*3.5 寸 USB 迷你屏实机截图（640×480）：左侧 CPU / GPU 3D / GPU CUDA / 显存，中间 Live2D 宁宁，右侧 GPU 温度 / 内存 / 网络上下行 / 开机启动。*
+*3.5 寸 USB 迷你屏实机截图（640×480）：左侧 CPU / GPU 总占用 / GPU CUDA / 显存，中间 Live2D 宁宁，右侧 GPU 温度 / 内存 / 网络上下行 / 开机启动。*
 
 ## 构建命令
 
@@ -718,7 +723,7 @@ model\                        ← 你自己的模型
 |------|------|
 | 工作集内存 | ~152 MB |
 | CPU（任务管理器口径，32 核） | 0.39% 平均 / 0.85% 峰值 |
-| GPU 3D 引擎 | ~1.7% |
+| GPU 3D 引擎（本程序） | ~1.7% |
 | 帧率 | ~60 fps |
 | 线程数 | 9 |
 
@@ -727,4 +732,5 @@ model\                        ← 你自己的模型
 - **代码**：本仓库的源代码可自由使用、修改
 - **模型**：宁宁（綾地寧々）模型版权归原作者/游戏公司所有，**不在本仓库分发**，发布包中的模型仅供本地使用，请勿再分发
 - **Cubism SDK**：Live2D Cubism SDK 遵循 [Live2D 专有许可](https://www.live2d.com/eula/live2d-proprietary-software-license-agreement_cn.html)
+
 
