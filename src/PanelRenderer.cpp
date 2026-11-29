@@ -22,6 +22,7 @@ namespace
     const float kBigValueSize = 34.0f;
     const float kSubSize = 20.0f;
     const float kCheckSize = 18.0f;
+    const float kClockSize = 28.0f;
     const float kBarHeight = 24.0f;
 
     const Color kPink(255, 255, 102, 255);
@@ -94,26 +95,30 @@ namespace
     }
 
     // Draws one data row at (x, y): label, value, optional thick bar, optional
-    // sub-value. The row advances 113 px, which fills a 480 px panel with four
-    // rows and leaves the startup checkbox room at the bottom.
+    // sub-value. Normal rows advance 113 px (left panel); `compact` rows use
+    // tighter offsets and a 90 px pitch, leaving room for the clock below.
     void DrawRow(Graphics& graphics, Font& labelFont, Font& valueFont, Font& bigValueFont,
                  Font& subFont, SolidBrush& pink, SolidBrush& trackBrush, float x, float y,
                  float width, const wchar_t* label, const wchar_t* value, bool hasBar,
-                 double percent, const wchar_t* sub, bool bigValue)
+                 double percent, const wchar_t* sub, bool bigValue, bool compact = false)
     {
+        const float valueDy = compact ? 24.0f : 27.0f;
+        const float barDy = compact ? 58.0f : 66.0f;
+        const float subDy = compact ? 86.0f : 96.0f;
+
         graphics.DrawString(label, -1, &labelFont, PointF(x, y), &pink);
         graphics.DrawString(value, -1, bigValue ? &bigValueFont : &valueFont,
-                            PointF(x, y + 27.0f), &pink);
+                            PointF(x, y + valueDy), &pink);
 
         if (hasBar)
         {
-            const RectF bar(x, y + 66.0f, width, kBarHeight);
+            const RectF bar(x, y + barDy, width, kBarHeight);
             FillRounded(graphics, bar, kBarHeight * 0.5f, trackBrush);
             const double clamped = std::max(0.0, std::min(100.0, percent));
             const float fillWidth = static_cast<float>(width * clamped / 100.0);
             if (fillWidth >= 2.0f)
             {
-                const RectF fill(x, y + 66.0f,
+                const RectF fill(x, y + barDy,
                                  std::max(fillWidth, kBarHeight * 0.5f), kBarHeight);
                 FillRounded(graphics, fill, kBarHeight * 0.5f, pink);
             }
@@ -121,7 +126,7 @@ namespace
 
         if (sub != nullptr)
         {
-            graphics.DrawString(sub, -1, &subFont, PointF(x, y + 96.0f), &pink);
+            graphics.DrawString(sub, -1, &subFont, PointF(x, y + subDy), &pink);
         }
     }
 }
@@ -341,6 +346,7 @@ void PanelRenderer::Update(const MonitorData& data, bool autostartChecked)
             leftX, 349.0f, innerWidth, L"显存", text, true, data.gpuMemPercent, sub, false);
 
     // ---------------- right panel: temp / RAM / up / down -----------------
+    // Compact layout (90 px pitch) so the clock fits above the checkbox.
     if (data.gpuTempValid)
     {
         swprintf_s(text, 64, L"%.0f℃", data.gpuTempC);
@@ -350,23 +356,34 @@ void PanelRenderer::Update(const MonitorData& data, bool autostartChecked)
         wcscpy_s(text, 64, L"--");
     }
     DrawRow(graphics, labelFont, valueFont, bigValueFont, subFont, pink, trackBrush,
-            rightX, 10.0f, innerWidth, L"GPU 温度", text, false, 0.0, nullptr, true);
+            rightX, 6.0f, innerWidth, L"GPU 温度", text, false, 0.0, nullptr, true, true);
 
     FormatPercent(text, 64, data.ramValid, data.ramPercent);
     DrawRow(graphics, labelFont, valueFont, bigValueFont, subFont, pink, trackBrush,
-            rightX, 123.0f, innerWidth, L"内存", text, true, data.ramPercent, nullptr,
-            false);
+            rightX, 96.0f, innerWidth, L"内存", text, true, data.ramPercent, nullptr,
+            false, true);
 
     wchar_t speed[64];
     FormatSpeed(speed, 64, data.netUpBytesPerSec);
     swprintf_s(text, 64, L"↑%s", data.netValid ? speed : L"--");
     DrawRow(graphics, labelFont, valueFont, bigValueFont, subFont, pink, trackBrush,
-            rightX, 236.0f, innerWidth, L"上传", text, false, 0.0, nullptr, false);
+            rightX, 186.0f, innerWidth, L"上传", text, false, 0.0, nullptr, false, true);
 
     FormatSpeed(speed, 64, data.netDownBytesPerSec);
     swprintf_s(text, 64, L"↓%s", data.netValid ? speed : L"--");
     DrawRow(graphics, labelFont, valueFont, bigValueFont, subFont, pink, trackBrush,
-            rightX, 349.0f, innerWidth, L"下载", text, false, 0.0, nullptr, false);
+            rightX, 276.0f, innerWidth, L"下载", text, false, 0.0, nullptr, false, true);
+
+    // ---------------- clock (bottom of right panel) -----------------------
+    {
+        SYSTEMTIME now;
+        GetLocalTime(&now);
+        wchar_t clockText[16];
+        swprintf_s(clockText, 16, L"%02d:%02d:%02d", now.wHour, now.wMinute, now.wSecond);
+        Font clockFont(valueFamily, kClockSize, FontStyleBold, UnitPixel);
+        graphics.DrawString(L"时间", -1, &labelFont, PointF(rightX, 356.0f), &pink);
+        graphics.DrawString(clockText, -1, &clockFont, PointF(rightX, 378.0f), &pink);
+    }
 
     // ---------------- autostart checkbox (bottom right) --------------------
     const float checkX = static_cast<float>(logicalWidth - kPanelWidth + 12);
