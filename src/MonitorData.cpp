@@ -150,10 +150,94 @@ void PerformanceMonitor::Poll(MonitorData& out)
 }
 
 // ---------------------------------------------------------------------------
-// CPU: GetSystemTimes deltas (same idea as psutil.cpu_percent)
+// CPU: 任务管理器口径 = \Processor Information(_Total)\% Processor Utility
+//      （按实际运行频率折算，能把睿频算进去；GetSystemTimes 只按时间片，
+//        在 CPU 跑在 1.7 GHz 睿频时会明显偏低，例如 23% vs 45%）
+//      PDH 不可用时退回 GetSystemTimes 差分。
 // ---------------------------------------------------------------------------
+namespace
+{
+    bool PollCpuUtility(void** query, void** counter, bool* tried, bool* ready,
+                        bool* logged, double* value)
+    {
+        if (!*tried)
+        {
+            *tried = true;
+            PDH_HQUERY q = nullptr;
+            if (PdhOpenQueryW(nullptr, 0, &q) == ERROR_SUCCESS && q != nullptr)
+            {
+                PDH_HCOUNTER c = nullptr;
+                // 优先英文计数器名（不受系统语言影响）
+                PDH_STATUS st = PdhAddEnglishCounterW(
+                    q, L"\\Processor Information(_Total)\\% Processor Utility", 0, &c);
+                if (st != ERROR_SUCCESS)
+                {
+                    st = PdhAddCounterW(
+                        q, L"\\Processor Information(_Total)\\% Processor Utility", 0, &c);
+                }
+                if (st == ERROR_SUCCESS && c != nullptr)
+                {
+                    PdhCollectQueryData(q);
+                    *query = q;
+                    *counter = c;
+                    *ready = true;
+                }
+                else
+                {
+                    PdhCloseQuery(q);
+                }
+            }
+        }
+        if (!*ready)
+        {
+            return false;
+        }
+
+        PDH_HQUERY q = static_cast<PDH_HQUERY>(*query);
+        if (PdhCollectQueryData(q) != ERROR_SUCCESS)
+        {
+            return false;
+        }
+        PDH_FMT_COUNTERVALUE v = {};
+        if (PdhGetFormattedCounterValue(static_cast<PDH_HCOUNTER>(*counter),
+                                        PDH_FMT_DOUBLE, nullptr, &v) != ERROR_SUCCESS)
+        {
+            return false;
+        }
+        if (v.CStatus != ERROR_SUCCESS)
+        {
+            return false;
+        }
+        *value = v.doubleValue;
+        if (!*logged)
+        {
+            *logged = true;
+            LogMsg("[monitor] cpu source = \\Processor Information(_Total)\\%% Processor Utility");
+        }
+        return true;
+    }
+}
+
 void PerformanceMonitor::PollCpu(MonitorData& out)
 {
+    double utility = 0.0;
+    if (PollCpuUtility(&_cpuPdhQuery, &_cpuPdhCounter, &_cpuPdhTried, &_cpuPdhReady,
+                       &_cpuUtilityLogged, &utility))
+    {
+        out.cpuPercent = std::max(0.0, std::min(100.0, utility));
+        out.cpuValid = true;
+        // 继续维护 GetSystemTimes 的基线，PDH 失效时可以立刻退回
+        FILETIME fIdle, fKernel, fUser;
+        if (GetSystemTimes(&fIdle, &fKernel, &fUser))
+        {
+            _cpuPrevIdle = FileTimeToU64(fIdle);
+            _cpuPrevKernel = FileTimeToU64(fKernel);
+            _cpuPrevUser = FileTimeToU64(fUser);
+            _cpuPrimed = true;
+        }
+        return;
+    }
+
     FILETIME idleTime;
     FILETIME kernelTime;
     FILETIME userTime;
@@ -234,6 +318,13 @@ void PerformanceMonitor::ShutdownPdh()
     _pdhQuery = nullptr;
     _pdhCounter = nullptr;
     _pdhReady = false;
+    if (_cpuPdhQuery)
+    {
+        PdhCloseQuery(static_cast<PDH_HQUERY>(_cpuPdhQuery));
+        _cpuPdhQuery = nullptr;
+        _cpuPdhCounter = nullptr;
+        _cpuPdhReady = false;
+    }
 }
 
 void PerformanceMonitor::PollPdhGpu(MonitorData& out)

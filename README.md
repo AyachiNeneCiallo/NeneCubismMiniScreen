@@ -121,7 +121,10 @@ cd 'E:\测试\CubismApp\build\bin'
 - 刷新：每 **1 s** 采样一次，GDI+ 在 32 位 DIB 上重绘后作为 OpenGL 纹理铺到窗口背景，
   中间 320×480 仍由官方 Cubism 渲染器以 SSAA 2x 绘制，两者互不干扰。
 - 数据源：
-  - CPU：`GetSystemTimes` 差分（全部核心平均）
+  - **CPU**：PDH `\Processor Information(_Total)\% Processor Utility` —— **任务管理器口径**，
+    按实际运行频率折算，能把睿频算进去。早期用 `GetSystemTimes` 差分（只按时间片），
+    在 CPU 跑在 1.7 GHz 睿频时会明显偏低（实测 23% vs 45%），已修正；
+    PDH 不可用时自动退回 `GetSystemTimes` 差分
   - **GPU 总占用**：PDH `\GPU Engine(*)\Utilization Percentage`。每个实例是「某进程在某类引擎上的占用」，
     先按引擎类型（3D / Cuda / Compute / Copy / VideoDecode / VideoEncode / Graphics）
     **把各进程的值加起来**得到该引擎的总利用率，再取**最忙的那个引擎**作为整卡占用 ——

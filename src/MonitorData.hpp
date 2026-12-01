@@ -80,6 +80,13 @@ private:
     unsigned long long _cpuPrevKernel = 0;
     unsigned long long _cpuPrevUser = 0;
     bool _cpuPrimed = false;
+    // PDH \Processor Information(_Total)\% Processor Utility —— 任务管理器口径
+    // （按实际频率折算，能反映睿频；GetSystemTimes 只算时间片，会明显偏低）
+    void* _cpuPdhQuery = nullptr;
+    void* _cpuPdhCounter = nullptr;
+    bool  _cpuPdhTried = false;
+    bool  _cpuPdhReady = false;
+    bool _cpuUtilityLogged = false;
 
     // Network
     unsigned long long _netPrevIn = 0;
