@@ -108,7 +108,8 @@ cd 'E:\测试\CubismApp\build\bin'
 
 默认取景：`centerY = 0.30`、`halfHeight = 0.42`，Live2D 按中间 320×480 区域的比例取景。
 
-按 `ESC` 退出。
+**键盘不响应任何按键**（包括 `ESC`：早期版本 `ESC` 会退出程序，窗口常常处在焦点上，
+误触一下面板就没了，已改为完全忽略；退出请用托盘右键「退出」或 `Alt+F4` / 任务栏关闭）。
 
 ### 性能面板（默认开启）
 
@@ -157,6 +158,25 @@ cd 'E:\测试\CubismApp\build\bin'
   每次打开菜单都用 `GetWindowLongPtrW(GWL_EXSTYLE) & WS_EX_TOPMOST` 刷新勾选状态；
   切换后立即写入 `model.cfg`，退出时再写一次，下次启动恢复；`--topmost` 优先于配置文件。
 - 退出时 `NIM_DELETE` 移除托盘图标。
+- **图标不会长期运行后消失**（v1.2.3 修复，四条保险）：
+  1. 托盘窗口是 message-only 窗口，按设计**收不到任何广播消息**，
+     所以由主窗口（真正的顶层窗口）处理 `RegisterWindowMessage(L"TaskbarCreated")`
+     并调用 `TrayIcon::ReAdd()` —— Explorer 崩溃重启 / 系统更新后任务栏重建时，
+     图标会自动重新注册（这是图标失踪最经典的原因）。
+  2. 渲染循环每约 1 s 调一次 `TrayIcon::Poll()`：用 `NIM_MODIFY`（仅 `NIF_TIP`，
+     最便宜）作为**存活探针**，返回 `FALSE` 就说明 shell 已经忘了这个图标，立刻重注册。
+  3. 每 5 分钟做一次**保活** `NIM_MODIFY`（全字段），覆盖全屏切换 / DPI 变化等
+     shell 悄悄回收图标、又没有任何消息通知的情况。
+  4. `WM_SETTINGCHANGE` / `WM_DISPLAYCHANGE` / `WM_DPICHANGED` / `WM_THEMECHANGED` /
+     从睡眠唤醒（`WM_POWERBROADCAST`）时同样刷新一次。
+  重注册失败（Explorer 刚重启、通知区域还没就绪）时不会放弃：`Poll()` 每秒重试，
+  直到 shell 接受为止；重试只在消息循环里做，不会阻塞渲染。
+- 坑：**本机 shell 对已存在的 `(hWnd, uID)` 再次 `NIM_ADD` 会返回 `FALSE` + `E_FAIL`
+  (0x80004005)**（用一个独立探针程序实测确认）。所以「重注册」不能只看 `NIM_ADD` 的返回值：
+  `AddIcon()` 的顺序是 `NIM_ADD` → 失败则 `NIM_MODIFY`（成功即说明图标还在）→
+  都失败才 `NIM_DELETE` + `NIM_ADD`（此时才会真的闪一下，属于真的坏了的情况）。
+  另外 `NIM_ADD` 必须带完整的 `NIF_MESSAGE | NIF_ICON | NIF_TIP`；保活要用 `NIM_MODIFY`，
+  用 `NIM_ADD` 会失败并按上面的逻辑白走一轮。
 - 置顶验证截图：`shots/tray_menu_topmost_checked.png`（菜单里「置顶显示」已勾选）、
   `shots/topmost_on_notepad_behind.png`（置顶时记事本在迷你屏上盖不住窗口）、
   `shots/topmost_off_notepad_covers.png`（取消置顶后记事本盖住窗口）、

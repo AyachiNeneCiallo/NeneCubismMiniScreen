@@ -918,6 +918,13 @@ namespace
     bool g_autostartChecked = false;
     bool g_panelsDirty = true;
 
+    // The tray icon is registered by a message-only window, which by design
+    // never receives broadcast messages. The main window is a real top-level
+    // window, so it forwards the shell lifecycle broadcasts (taskbar/Explorer
+    // restart, display and settings changes) to the tray icon.
+    UINT g_taskbarCreatedMessage = 0;
+    TrayIcon* g_trayIcon = nullptr;
+
     POINT ClientToModelLocal(int clientX, int clientY)
     {
         // Client coordinates are physical pixels; the camera works in the
@@ -1353,6 +1360,19 @@ namespace
 
     LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
     {
+        // "TaskbarCreated" is a dynamically registered message, so it cannot
+        // be a compile-time case label. Explorer broadcasts it when it starts
+        // (or restarts after a crash / update), and every tray icon
+        // registration made before that point is gone: re-add ours.
+        if (g_taskbarCreatedMessage != 0 && message == g_taskbarCreatedMessage)
+        {
+            if (g_trayIcon != nullptr)
+            {
+                g_trayIcon->ReAdd();
+            }
+            return 0;
+        }
+
         switch (message)
         {
         case WM_NCHITTEST:
@@ -1543,12 +1563,33 @@ namespace
             return 0;
         }
         case WM_KEYDOWN:
-            if (wParam == VK_ESCAPE)
-            {
-                SaveModelConfig();
-                PostQuitMessage(0);
-            }
+            // Deliberately ignore every key, including ESC. ESC used to quit
+            // the app (early debugging leftover), but the window often has
+            // focus on the mini screen, so a stray key press could kill the
+            // panel. Exit is only available through the tray menu, WM_CLOSE
+            // (Alt+F4 / taskbar close) or a session end.
             return 0;
+        case WM_SETTINGCHANGE:
+        case WM_DISPLAYCHANGE:
+        case WM_DPICHANGED:
+        case WM_THEMECHANGED:
+            // The notification area can rebuild itself on any of these; a
+            // NIM_MODIFY tells us whether our icon survived and re-adds it if
+            // not.
+            if (g_trayIcon != nullptr)
+            {
+                g_trayIcon->Refresh();
+            }
+            break;
+        case WM_POWERBROADCAST:
+            if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND)
+            {
+                if (g_trayIcon != nullptr)
+                {
+                    g_trayIcon->Refresh();
+                }
+            }
+            break;
         case WM_CLOSE:
             SaveModelConfig();
             PostQuitMessage(0);
@@ -1818,6 +1859,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         }
         g_exeDir = Utf8FromWide(g_exeDirWide);
     }
+
+    // Registered up front so the window proc can react to an Explorer restart
+    // at any moment (the id is only valid for this session).
+    g_taskbarCreatedMessage = RegisterWindowMessageW(L"TaskbarCreated");
 
     // Per-monitor DPI awareness (V2 when available): GetMonitorInfo and
     // GetDpiForMonitor then report real physical pixels and DPI, which is what
@@ -2116,6 +2161,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 
     // --- system tray -------------------------------------------------------
     TrayIcon tray;
+    g_trayIcon = &tray;
     if (options.tray)
     {
         tray.onShowWindow = [&]()
@@ -2291,7 +2337,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         // --- performance data: panels and/or tray tooltip ---------------------
         const bool panelsActive = g_panelsEnabled && g_panelRenderer &&
                                   g_panelRenderer->Ready() && panelTexture != 0;
-        if (panelsActive || (options.tray && tray.IsCreated()))
+        if (panelsActive || options.tray)
         {
             panelElapsed += deltaSeconds;
             if (panelElapsed >= 1.0f || g_panelsDirty)
@@ -2320,7 +2366,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
                            data.netUpBytesPerSec / 1024.0,
                            data.netDownBytesPerSec / 1024.0);
                 }
-                if (options.tray && tray.IsCreated())
+                if (options.tray)
                 {
                     wchar_t cpuText[16] = L"--";
                     wchar_t gpuText[16] = L"--";
@@ -2341,6 +2387,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
                     swprintf_s(tooltip, 128, L"宁宁迷你屏\nCPU %s   GPU %s   %s",
                                cpuText, gpuText, tempText);
                     tray.SetTooltip(tooltip);
+                    // Keep the notification-area registration alive: detects
+                    // an icon the shell dropped and re-adds it.
+                    tray.Poll();
                 }
             }
         }
@@ -2578,6 +2627,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 
     LogMsg("[app] shutting down after %d frames", frame);
     tray.Destroy();
+    g_trayIcon = nullptr;
     SaveModelConfig();
 
     } // NeneModel destroyed here, while the GL context is still current.

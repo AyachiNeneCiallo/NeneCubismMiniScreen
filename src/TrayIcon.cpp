@@ -9,6 +9,12 @@ namespace
     const UINT kTrayCallbackMessage = WM_APP + 1;
     const UINT kTrayIconId = 1;
 
+    // The tooltip is refreshed every second, but that only proves the shell
+    // accepted a change, not that the icon is visible. Re-assert the whole
+    // registration once in a while as a belt-and-braces keep-alive, for shell
+    // states that drop the icon without telling the app.
+    const unsigned long long kKeepAliveIntervalMs = 5 * 60 * 1000;
+
     enum MenuCommand
     {
         kCmdToggleWindow = 40001,
@@ -69,29 +75,153 @@ bool TrayIcon::Create(HINSTANCE instance, HWND mainWindow, HICON icon,
     _nid.cbSize = sizeof(_nid);
     _nid.hWnd = _hwnd;
     _nid.uID = kTrayIconId;
-    _nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    _nid.uFlags = _flags;
     _nid.uCallbackMessage = kTrayCallbackMessage;
     _nid.hIcon = icon ? icon : LoadIconW(instance, MAKEINTRESOURCEW(1));
     CopyTip(_nid.szTip, tooltip);
 
-    // Explorer may still be starting when this app auto-starts with Windows.
-    bool ok = false;
-    for (int attempt = 0; attempt < 5 && !ok; ++attempt)
+    if (AddIcon(true))
     {
-        ok = Shell_NotifyIconW(NIM_ADD, &_nid) != FALSE;
-        if (!ok)
+        LogMsg("[tray] icon added (hwnd=%p)", _hwnd);
+        return true;
+    }
+    return false;
+}
+
+// Explorer may still be starting when this app auto-starts with Windows, and
+// it is briefly unavailable right after a restart, so retry a few times.
+// Re-additions from the message loop pass allowRetries=false: they must never
+// block rendering for a second, the periodic poll retries instead.
+//
+// This shell answers NIM_ADD with E_FAIL when an icon for the same
+// (hWnd, uID) pair is already registered, so a failed add is not a failure:
+// it is checked against NIM_MODIFY before anything is torn down.
+bool TrayIcon::AddIcon(bool allowRetries)
+{
+    if (!_hwnd)
+    {
+        return false;
+    }
+    // NIM_ADD needs the icon and callback flags; the liveness probe leaves
+    // uFlags at NIF_TIP, and a tip-only add must not be used here.
+    _nid.uFlags = _flags;
+    DWORD lastError = ERROR_SUCCESS;
+    const int attempts = allowRetries ? 5 : 1;
+    for (int attempt = 0; attempt < attempts; ++attempt)
+    {
+        SetLastError(ERROR_SUCCESS);
+        if (Shell_NotifyIconW(NIM_ADD, &_nid) != FALSE)
+        {
+            return MarkAdded();
+        }
+        lastError = GetLastError();
+
+        // Already registered (E_FAIL from the add above): the icon is there,
+        // which is all this function promises.
+        SetLastError(ERROR_SUCCESS);
+        if (Shell_NotifyIconW(NIM_MODIFY, &_nid) != FALSE)
+        {
+            return MarkAdded();
+        }
+
+        // Genuinely stale registration: clear it and start over.
+        Shell_NotifyIconW(NIM_DELETE, &_nid);
+        SetLastError(ERROR_SUCCESS);
+        if (Shell_NotifyIconW(NIM_ADD, &_nid) != FALSE)
+        {
+            return MarkAdded();
+        }
+        lastError = GetLastError();
+        if (attempt + 1 < attempts)
         {
             Sleep(200);
         }
     }
-    if (!ok)
+    LogMsg("[tray] Shell_NotifyIcon(NIM_ADD) failed (winerr=%lu)", lastError);
+    _added = false;
+    _lastReAddAttempt = GetTickCount64();
+    return false;
+}
+
+bool TrayIcon::MarkAdded()
+{
+    _added = true;
+    _lastReAddAttempt = GetTickCount64();
+    _lastReAdd = _lastReAddAttempt;
+    return true;
+}
+
+bool TrayIcon::ReAdd(bool allowRetries)
+{
+    if (!_hwnd)
     {
-        LogMsg("[tray] Shell_NotifyIcon(NIM_ADD) failed");
         return false;
     }
-    _added = true;
-    LogMsg("[tray] icon added (hwnd=%p)", _hwnd);
+    // Mark it unregistered first: if the shell rejects the add, the periodic
+    // poll keeps trying instead of believing the icon is still there.
+    _added = false;
+    if (!AddIcon(allowRetries))
+    {
+        return false;
+    }
+    LogMsg("[tray] icon (re)registered (hwnd=%p)", _hwnd);
     return true;
+}
+
+void TrayIcon::Refresh()
+{
+    if (!_added || !_hwnd)
+    {
+        return;
+    }
+    _nid.uFlags = _flags;
+    SetLastError(ERROR_SUCCESS);
+    if (Shell_NotifyIconW(NIM_MODIFY, &_nid) == FALSE)
+    {
+        LogMsg("[tray] Shell_NotifyIcon(NIM_MODIFY) failed (winerr=%lu); re-adding",
+               GetLastError());
+        ReAdd();
+    }
+}
+
+// Called about once a second from the render loop: cheap liveness probe, the
+// slow keep-alive, and the retry loop for a registration the shell rejected
+// (which happens while Explorer is still coming up).
+void TrayIcon::Poll()
+{
+    if (!_hwnd)
+    {
+        return;
+    }
+    const unsigned long long now = GetTickCount64();
+    if (!_added)
+    {
+        if (now - _lastReAddAttempt >= 1000)
+        {
+            ReAdd();
+        }
+        return;
+    }
+    if (now - _lastReAdd >= kKeepAliveIntervalMs)
+    {
+        // Keep-alive must be a modify, not a re-add: NIM_ADD fails with
+        // E_FAIL on an icon that already exists, and a pointless
+        // delete/add cycle would make the icon blink.
+        Refresh();
+        _lastReAdd = now;
+        return;
+    }
+    // A tip-only NIM_MODIFY is the cheapest probe: it fails once the shell has
+    // forgotten the icon (Explorer restart, notification-area rebuild), which
+    // is the cue to register again.
+    _nid.uFlags = NIF_TIP;
+    SetLastError(ERROR_SUCCESS);
+    if (Shell_NotifyIconW(NIM_MODIFY, &_nid) == FALSE)
+    {
+        LogMsg("[tray] NIM_MODIFY failed (winerr=%lu); re-adding icon",
+               GetLastError());
+        ReAdd();
+    }
 }
 
 void TrayIcon::Destroy()
@@ -119,13 +249,13 @@ void TrayIcon::Destroy()
 
 void TrayIcon::SetTooltip(const std::wstring& tooltip)
 {
-    if (!_added)
+    // Only records the text: Poll() pushes it together with the liveness
+    // check, so the shell sees one message per second instead of two.
+    if (!_hwnd)
     {
         return;
     }
     CopyTip(_nid.szTip, tooltip);
-    _nid.uFlags = NIF_TIP;
-    Shell_NotifyIconW(NIM_MODIFY, &_nid);
 }
 
 LRESULT CALLBACK TrayIcon::WindowProc(HWND hwnd, UINT message, WPARAM wParam,
@@ -149,6 +279,20 @@ LRESULT CALLBACK TrayIcon::WindowProc(HWND hwnd, UINT message, WPARAM wParam,
 LRESULT TrayIcon::HandleMessage(HWND hwnd, UINT message, WPARAM wParam,
                                 LPARAM lParam)
 {
+    // Belt-and-braces: this window is message-only and therefore never gets
+    // broadcasts, so in practice main.cpp forwards TaskbarCreated here. The
+    // check costs nothing and keeps the tray working if this window is ever
+    // turned into a regular hidden top-level window.
+    if (_taskbarCreated == 0)
+    {
+        _taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    }
+    if (message != 0 && message == _taskbarCreated)
+    {
+        ReAdd();
+        return 0;
+    }
+
     switch (message)
     {
     case WM_COMMAND:
